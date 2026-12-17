@@ -24,9 +24,8 @@
   /* camera */
   #cam{background:#000}
   #stage{position:relative;flex:1;overflow:hidden}
-  #video,#overlay{position:absolute;inset:0;width:100%;height:100%}
+  #video{position:absolute;inset:0;width:100%;height:100%}
   #video{object-fit:contain;background:#000}
-  #overlay{pointer-events:none}
   .topbar{position:absolute;left:0;right:0;top:0;padding:calc(var(--st) + 8px) 12px 8px;display:flex;gap:8px;align-items:center;
     background:linear-gradient(#000c,#0000);z-index:3}
   .pill{background:#ffffff1f;backdrop-filter:blur(10px);-webkit-backdrop-filter:blur(10px);border-radius:999px;padding:7px 12px;
@@ -46,6 +45,8 @@
   #shutter .core{width:60px;height:60px;border-radius:50%;background:#fff;transition:transform .1s}
   #shutter:active .core{transform:scale(.9)}
   #doneBtn{min-width:56px;text-align:right;font-weight:700;font-size:16px;color:var(--accent)}
+  #queueInfo{position:absolute;right:12px;bottom:10px;z-index:3;font-size:12px;font-weight:600;color:#fff;background:#000a;padding:4px 10px;border-radius:999px}
+  #queueInfo:empty{display:none}
   #flash{position:absolute;inset:0;background:#fff;opacity:0;pointer-events:none;transition:opacity .25s;z-index:4}
   #fallback{position:absolute;inset:0;display:none;flex-direction:column;align-items:center;justify-content:center;gap:14px;padding:30px;text-align:center;z-index:2}
   #fallback.on{display:flex}
@@ -111,10 +112,8 @@
 <section id="cam" class="screen on">
   <div id="stage">
     <video id="video" playsinline muted autoplay></video>
-    <canvas id="overlay"></canvas>
     <div id="flash"></div>
     <div class="topbar">
-      <button id="autoBtn" class="pill on">Auto</button>
       <button id="filterBtn" class="pill">Color</button>
       <button id="aiBtn" class="pill">AI …</button>
       <span class="grow"></span>
@@ -122,6 +121,7 @@
       <button id="importBtn" class="pill">Photos</button>
     </div>
     <div id="status">Starting camera…</div>
+    <div id="queueInfo"></div>
     <div id="fallback">
       <p id="fallbackMsg">Live camera isn't available here.</p>
       <button class="bigbtn" id="nativeCamBtn">Take photo</button>
@@ -131,9 +131,7 @@
   <div class="bottombar">
     <button id="thumbBtn" aria-label="Pages"><span class="badge" id="countBadge">0</span><span class="spin"><span class="spinner"></span></span></button>
     <button id="shutter" aria-label="Capture">
-      <svg viewBox="0 0 76 76"><circle cx="38" cy="38" r="35" fill="none" stroke="#fff" stroke-width="4" opacity=".9"/>
-        <circle id="ring" cx="38" cy="38" r="35" fill="none" stroke="#34d399" stroke-width="5" stroke-linecap="round"
-          stroke-dasharray="220" stroke-dashoffset="220" transform="rotate(-90 38 38)"/></svg>
+      <svg viewBox="0 0 76 76"><circle cx="38" cy="38" r="35" fill="none" stroke="#fff" stroke-width="4" opacity=".9"/></svg>
       <span class="core"></span>
     </button>
     <button id="doneBtn">Done</button>
@@ -226,26 +224,18 @@
 <script>
 "use strict";
 const $ = s => document.querySelector(s);
-const video = $('#video'), overlay = $('#overlay'), octx = overlay.getContext('2d');
+const video = $('#video');
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 
 // ---------- state ----------
 const S = {
   pages: [],
-  auto: localStorage.qsAuto !== '0',
   filter: localStorage.qsFilter || 'color',
   aiWanted: localStorage.qsAi !== '0',
   stream: null, track: null, torch: false,
-  // tracking
-  trk: null, F: null, pend: null, pendN: 0, target: null, disp: null, lastSeen: 0, stableSince: 0, src: '',
-  // auto-capture gating
-  armed: true, motionSeen: true, cooldownUntil: 0, capSig: null, lastSig: null, lastAutoAt: 0,
-  queue: [], processing: false,
+  queue: [], processing: false, shooting: 0,
 };
 const FILTERS = ['color', 'bw', 'orig'], FNAME = {color: 'Color', bw: 'B&W', orig: 'Original'};
-const DET = 480;            // live detection resolution (long side)
-const STEADY_MS = 750;      // how long the page must be steady before auto capture
-const COOLDOWN_MS = 1800;   // minimum gap between auto captures
 const MAX_OUT = 2800;       // max long side of output page
 
 // ---------- OpenCV loading ----------
@@ -258,7 +248,7 @@ let cvOk = false;
     if (window.cv && typeof window.cv.then === 'function' && !window.cv.Mat) { try { window.cv.then(m => { window.cv = m; }); } catch (e) {} }
     const t0 = Date.now();
     (function poll() {
-      if (window.cv && typeof cv.Mat === 'function' && cv.getPerspectiveTransform) { cvOk = true; cvResolve(); setStatus('Point at a page', 1500); return; }
+      if (window.cv && typeof cv.Mat === 'function' && cv.getPerspectiveTransform) { cvOk = true; cvResolve(); return; }
       if (Date.now() - t0 > 60000) { setStatus('Edge detector failed to load'); return; }
       setTimeout(poll, 100);
     })();
@@ -458,37 +448,6 @@ async function detect(canvas, {maxFrac = 0.97, prior = null} = {}) {
   return cands[0]; // ML (refined) wins when present
 }
 
-// ---------- One-Euro filter (smooth when still, responsive when moving) ----------
-class OneEuro {
-  constructor(minCutoff = 0.7, beta = 10, dCutoff = 1) { Object.assign(this, {minCutoff, beta, dCutoff, x: null, dx: 0, t: 0}); }
-  static a(cut, dt) { const r = 2 * Math.PI * cut * dt; return r / (r + 1); }
-  filter(x, t) {
-    if (this.x === null) { this.x = x; this.t = t; return x; }
-    const dt = Math.max(1e-3, t - this.t); this.t = t;
-    const dx = (x - this.x) / dt; this.dx += OneEuro.a(this.dCutoff, dt) * (dx - this.dx);
-    const cut = this.minCutoff + this.beta * Math.abs(this.dx);
-    this.x += OneEuro.a(cut, dt) * (x - this.x); return this.x;
-  }
-}
-function track(qv, now, diag) {
-  const norm = qv.map(p => ({x: p.x / diag, y: p.y / diag}));
-  const reset = () => { S.F = Array.from({length: 8}, () => new OneEuro()); S.trk = norm.map((p, i) => ({x: S.F[i * 2].filter(p.x, now / 1000), y: S.F[i * 2 + 1].filter(p.y, now / 1000)})); S.pend = null; S.stableSince = now; };
-  if (!S.trk) reset();
-  else {
-    const d = maxCornerDist(norm, S.trk);
-    if (d > 0.09) { // big jump: only accept after 3 consistent frames (kills one-frame glitches)
-      if (S.pend && maxCornerDist(norm, S.pend) < 0.04) S.pendN++; else S.pendN = 1;
-      S.pend = norm;
-      if (S.pendN >= 3) reset();
-      return;
-    }
-    S.pend = null;
-    if (d > 0.018) S.stableSince = now;
-    S.trk = norm.map((p, i) => ({x: S.F[i * 2].filter(p.x, now / 1000), y: S.F[i * 2 + 1].filter(p.y, now / 1000)}));
-  }
-  S.target = S.trk.map(p => ({x: p.x * diag, y: p.y * diag}));
-}
-
 // ---------- enhancement ----------
 function divideByBackground(plane) {
   const small = new cv.Mat(), bg = new cv.Mat(), out = new cv.Mat();
@@ -620,7 +579,7 @@ async function startCamera() {
     const caps = S.track.getCapabilities ? S.track.getCapabilities() : {};
     $('#torchBtn').style.display = caps.torch ? '' : 'none';
     try { if (caps.focusMode && caps.focusMode.includes('continuous')) await S.track.applyConstraints({advanced: [{focusMode: 'continuous'}]}); } catch (e) {}
-    setStatus(cvOk ? 'Point at a page' : 'Loading edge detector…', cvOk ? 1500 : 0);
+    setStatus('Tap the shutter for each page', 2000);
   } catch (e) {
     console.warn(e);
     showFallback(e.name === 'NotAllowedError' ? 'Camera permission was denied. Allow it in Settings › Safari › Camera, or use the native camera:' :
@@ -633,129 +592,56 @@ document.addEventListener('visibilitychange', () => {
   if (document.visibilityState === 'visible' && $('#cam').classList.contains('on') && (!S.track || S.track.readyState === 'ended')) startCamera();
 });
 
-// ---------- live loop ----------
-const det = document.createElement('canvas'), dctx = det.getContext('2d', {willReadFrequently: true});
-const sigC = document.createElement('canvas'); sigC.width = sigC.height = 16;
-const sigX = sigC.getContext('2d', {willReadFrequently: true});
-function signature(src) {
-  sigX.drawImage(src, 0, 0, 16, 16);
-  const d = sigX.getImageData(0, 0, 16, 16).data, s = new Uint8Array(256);
-  for (let i = 0; i < 256; i++) s[i] = (d[i * 4] + d[i * 4 + 1] * 2 + d[i * 4 + 2]) >> 2;
-  return s;
-}
-const sigDiff = (a, b) => { let t = 0; for (let i = 0; i < 256; i++) t += Math.abs(a[i] - b[i]); return t / 256; };
-
-let lastRun = 0, detBusy = false;
-function tick(t) {
-  requestAnimationFrame(tick);
-  const camOn = $('#cam').classList.contains('on');
-  if (camOn) drawOverlay();
-  if (camOn && !detBusy && video.videoWidth && t - lastRun >= 60) {
-    lastRun = t; detBusy = true;
-    detectFrame().catch(e => console.warn(e)).finally(() => detBusy = false);
-  }
-}
-async function detectFrame() {
-  const vw = video.videoWidth, vh = video.videoHeight, s = DET / Math.max(vw, vh);
-  const w = Math.round(vw * s), h = Math.round(vh * s);
-  if (det.width !== w || det.height !== h) { det.width = w; det.height = h; }
-  dctx.drawImage(video, 0, 0, w, h);
-  S.lastSig = signature(det);
-  const r = await detect(det);
-  const now = performance.now(), diag = Math.hypot(vw, vh);
-  if (r) { track(scaleQuad(r.quad, 1 / s), now, diag); S.lastSeen = now; S.src = r.src; }
-  else if (now - S.lastSeen > 450) { S.trk = null; S.target = null; S.pend = null; S.stableSince = now; }
-
-  // re-arm auto capture only after the scene really changed (page turned / removed) AND the cooldown passed
-  if (!S.armed) {
-    if (S.capSig && sigDiff(S.lastSig, S.capSig) > 16) S.motionSeen = true;
-    if (now - S.lastSeen > 1000) S.motionSeen = true;
-    if (S.motionSeen && now >= S.cooldownUntil) { S.armed = true; S.stableSince = now; }
-  }
-  if (S.auto && S.armed && S.target && now >= S.cooldownUntil && now - S.stableSince >= STEADY_MS) capture(true);
-}
-function drawOverlay() {
-  const dpr = window.devicePixelRatio || 1, cw = overlay.clientWidth, ch = overlay.clientHeight;
-  if (overlay.width !== Math.round(cw * dpr) || overlay.height !== Math.round(ch * dpr)) { overlay.width = Math.round(cw * dpr); overlay.height = Math.round(ch * dpr); }
-  octx.setTransform(dpr, 0, 0, dpr, 0, 0); octx.clearRect(0, 0, cw, ch);
-  const now = performance.now();
-  const steady = S.target ? Math.min(1, (now - S.stableSince) / STEADY_MS) : 0;
-  const prog = S.auto && S.armed && now >= S.cooldownUntil ? steady : 0;
-  $('#ring').setAttribute('stroke-dashoffset', String(220 * (1 - prog)));
-  if (!S.target) { S.disp = null; return; }
-  // glide the drawn outline toward the filtered target every display frame
-  S.disp = S.disp ? S.disp.map((p, i) => ({x: p.x + (S.target[i].x - p.x) * 0.35, y: p.y + (S.target[i].y - p.y) * 0.35})) : S.target.map(p => ({...p}));
-  const vw = video.videoWidth, vh = video.videoHeight; if (!vw) return;
-  const sc = Math.min(cw / vw, ch / vh), ox = (cw - vw * sc) / 2, oy = (ch - vh * sc) / 2;
-  const P = S.disp.map(p => ({x: ox + p.x * sc, y: oy + p.y * sc}));
-  octx.beginPath(); P.forEach((p, i) => i ? octx.lineTo(p.x, p.y) : octx.moveTo(p.x, p.y)); octx.closePath();
-  const ok = S.armed;
-  octx.fillStyle = ok ? 'rgba(52,211,153,0.20)' : 'rgba(255,255,255,0.10)'; octx.fill();
-  octx.lineWidth = 3; octx.strokeStyle = ok ? '#34d399' : '#ffffffaa'; octx.lineJoin = 'round'; octx.stroke();
-  octx.fillStyle = octx.strokeStyle;
-  P.forEach(p => { octx.beginPath(); octx.arc(p.x, p.y, 5, 0, Math.PI * 2); octx.fill(); });
-  if (S.auto) {
-    if (!S.armed) setStatus('Captured ✓ — turn the page');
-    else if (prog > 0.05 && prog < 1) setStatus('Hold steady…');
-    else if (statusMsg === 'Captured ✓ — turn the page' || statusMsg === 'Hold steady…') setStatus('');
-  }
-}
-
-// ---------- capture ----------
+// ---------- capture: instant shutter, detection runs in a background queue ----------
 function flash() { const f = $('#flash'); f.style.transition = 'none'; f.style.opacity = .7; requestAnimationFrame(() => { f.style.transition = 'opacity .3s'; f.style.opacity = 0; }); }
-function capture(isAuto = false) {
+function capture() {
   if (!video.videoWidth) return;
   const vw = video.videoWidth, vh = video.videoHeight;
   const c = document.createElement('canvas'); c.width = vw; c.height = vh;
   c.getContext('2d').drawImage(video, 0, 0, vw, vh);
   flash();
-  const now = performance.now();
-  S.armed = false; S.motionSeen = false; S.cooldownUntil = now + COOLDOWN_MS; S.capSig = S.lastSig || signature(c);
-  if (isAuto) S.lastAutoAt = Date.now();
-  enqueue({canvas: c, hint: S.target ? S.target.map(p => ({...p})) : null, auto: isAuto});
+  S.shooting++; refreshThumb();
+  // encode right away so big frames don't pile up in memory while you keep shooting
+  toBlob(c, 'image/jpeg', 0.92).then(blob => { freeCanvas(c); S.shooting--; if (blob) enqueue({blob}); else refreshThumb(); });
 }
-function enqueue(job) { S.queue.push(job); refreshThumb(); runQueue(); }
+function enqueue(job) { S.queue.push(job); refreshThumb(); if ($('#pages').classList.contains('on')) renderGrid(); runQueue(); }
 async function runQueue() {
   if (S.processing) return; S.processing = true;
   while (S.queue.length) {
     const job = S.queue.shift(); refreshThumb();
     try { await processJob(job); } catch (e) { console.error(e); setStatus('Processing failed: ' + e.message, 3000); }
-    freeCanvas(job.canvas);
   }
   S.processing = false; refreshThumb();
   if ($('#pages').classList.contains('on')) renderGrid();
 }
-async function processJob({canvas, hint, auto}) {
+async function processJob({blob}) {
   await cvReady;
-  const W = canvas.width, H = canvas.height;
-  const s = Math.min(1, 1200 / Math.max(W, H));
-  const sm = document.createElement('canvas'); sm.width = Math.round(W * s); sm.height = Math.round(H * s);
-  sm.getContext('2d').drawImage(canvas, 0, 0, sm.width, sm.height);
-  const r = await detect(sm, {maxFrac: 0.995, prior: hint ? scaleQuad(hint, s) : null});
-  freeCanvas(sm);
-  const q = r ? scaleQuad(r.quad, 1 / s) : fullQuad(W, H);
-  const page = {id: Date.now() + '-' + Math.random().toString(36).slice(2, 7), order: S.pages.length,
-    orig: null, corners: q, filter: S.filter, rot: 0};
-  await renderPage(page, canvas);
-  // duplicate guard: an auto shot that looks like the previous page is dropped
-  const last = S.pages[S.pages.length - 1];
-  if (auto && last) {
-    const sim = similarity(page.sig, last.sig);
-    if (sim !== null && sim > 0.82) { URL.revokeObjectURL(page.url); setStatus('Same page — skipped', 1400); return; }
-  }
-  page.orig = await toBlob(canvas, 'image/jpeg', 0.9);
-  S.pages.push(page); renumber(); await savePage(page);
+  const canvas = await blobToCanvas(blob);
+  try {
+    const W = canvas.width, H = canvas.height;
+    const s = Math.min(1, 1200 / Math.max(W, H));
+    const sm = document.createElement('canvas'); sm.width = Math.round(W * s); sm.height = Math.round(H * s);
+    sm.getContext('2d').drawImage(canvas, 0, 0, sm.width, sm.height);
+    const r = await detect(sm, {maxFrac: 0.995});
+    freeCanvas(sm);
+    const q = r ? scaleQuad(r.quad, 1 / s) : fullQuad(W, H);
+    const page = {id: Date.now() + '-' + Math.random().toString(36).slice(2, 7), order: S.pages.length,
+      orig: blob, corners: q, filter: S.filter, rot: 0, found: !!r};
+    await renderPage(page, canvas);
+    S.pages.push(page); renumber(); await savePage(page);
+    if (!r) setStatus(`Page ${S.pages.length}: no edges found — tap it to crop`, 2500);
+  } finally { freeCanvas(canvas); }
   refreshThumb(); if ($('#pages').classList.contains('on')) renderGrid();
   if ($('#viewer').classList.contains('on')) renderViewer();
 }
-async function addFiles(files) {
-  for (const f of files) { try { const c = await blobToCanvas(f); enqueue({canvas: c, hint: null, auto: false}); } catch (e) { console.warn(e); } }
-}
+async function addFiles(files) { for (const f of files) enqueue({blob: f}); }
+function pendingCount() { return S.shooting + S.queue.length + (S.processing ? 1 : 0); }
 function refreshThumb() {
-  const last = S.pages[S.pages.length - 1];
+  const last = S.pages[S.pages.length - 1], pend = pendingCount();
   $('#thumbBtn').style.backgroundImage = last ? `url(${last.url})` : 'none';
-  $('#countBadge').textContent = S.pages.length;
-  $('#thumbBtn').classList.toggle('busy', S.queue.length > 0 || S.processing);
+  $('#countBadge').textContent = S.pages.length + pend;   // counts every shot immediately
+  $('#thumbBtn').classList.toggle('busy', pend > 0);
+  const q = $('#queueInfo'); if (q) q.textContent = pend ? `Processing ${pend}…` : '';
 }
 
 // ---------- screens ----------
@@ -772,8 +658,7 @@ function renderGrid() {
     d.innerHTML = `<img src="${p.url}" alt=""><span class="n">${i + 1}</span>`;
     d.onclick = () => openViewer(i); g.appendChild(d);
   });
-  const pend = S.queue.length + (S.processing ? 1 : 0);
-  if (pend) { const d = document.createElement('div'); d.className = 'card'; d.style.cssText = 'background:#222;display:flex;align-items:center;justify-content:center'; d.innerHTML = '<span class="spinner"></span>'; g.appendChild(d); }
+  for (let k = 0, pend = pendingCount(); k < pend; k++) { const d = document.createElement('div'); d.className = 'card'; d.style.cssText = 'background:#222;display:flex;align-items:center;justify-content:center'; d.innerHTML = '<span class="spinner"></span>'; g.appendChild(d); }
   $('#exportBtn').disabled = !S.pages.length;
 }
 function defaultName() { const d = new Date(), z = n => String(n).padStart(2, '0'); return `Scan ${d.getFullYear()}-${z(d.getMonth() + 1)}-${z(d.getDate())} ${z(d.getHours())}.${z(d.getMinutes())}`; }
@@ -958,13 +843,11 @@ $('#sheetClose').onclick = () => $('#sheet').classList.remove('on');
 
 // ---------- wiring ----------
 function syncTop() {
-  $('#autoBtn').classList.toggle('on', S.auto); $('#autoBtn').textContent = S.auto ? 'Auto' : 'Manual';
   $('#filterBtn').textContent = FNAME[S.filter];
   const ai = $('#aiBtn');
   ai.textContent = mlState === 'loading' ? 'AI …' : mlState === 'failed' ? 'AI ✕' : S.aiWanted ? 'AI' : 'AI off';
   ai.classList.toggle('on', mlState === 'ready' && S.aiWanted);
 }
-$('#autoBtn').onclick = () => { S.auto = !S.auto; localStorage.qsAuto = S.auto ? '1' : '0'; syncTop(); setStatus(S.auto ? 'Auto: hold steady over a page' : 'Manual: tap the shutter', 1800); };
 $('#filterBtn').onclick = () => { S.filter = FILTERS[(FILTERS.indexOf(S.filter) + 1) % 3]; localStorage.qsFilter = S.filter; syncTop(); setStatus('New pages: ' + FNAME[S.filter], 1200); };
 $('#aiBtn').onclick = () => {
   if (mlState !== 'ready') { setStatus(mlState === 'failed' ? 'AI detector unavailable — using classic edges' : 'AI detector still loading…', 1800); return; }
@@ -972,7 +855,7 @@ $('#aiBtn').onclick = () => {
   setStatus(S.aiWanted ? 'AI corner detection on' : 'Classic edge detection only', 1500);
 };
 $('#torchBtn').onclick = async () => { try { S.torch = !S.torch; await S.track.applyConstraints({advanced: [{torch: S.torch}]}); $('#torchBtn').classList.toggle('on', S.torch); } catch (e) { S.torch = false; } };
-$('#shutter').onclick = () => { if (S.stream && video.videoWidth) capture(false); else $('#nativeCam').click(); };
+$('#shutter').onclick = () => { if (S.stream && video.videoWidth) capture(); else $('#nativeCam').click(); };
 $('#thumbBtn').onclick = () => S.pages.length ? openViewer(S.pages.length - 1) : show('pages');
 $('#doneBtn').onclick = () => show('pages');
 $('#backToCam').onclick = () => show('cam');
@@ -987,13 +870,12 @@ $('#clearBtn').onclick = async () => {
 };
 
 // test hooks (desktop verification)
-window.QS = {detect, analyze, refineQuad, renderPage, similarity, track, cvReady, S, get ml() { return ml; }, get mlState() { return mlState; }};
+window.QS = {detect, analyze, refineQuad, renderPage, similarity, capture, cvReady, S, get ml() { return ml; }, get mlState() { return mlState; }};
 
 $('#docName').value = defaultName();
 syncTop();
 loadPages();
 startCamera();
-requestAnimationFrame(tick);
 </script>
 </body>
 </html>

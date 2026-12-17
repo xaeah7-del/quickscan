@@ -220,7 +220,6 @@
 <input type="file" id="nativeCam" accept="image/*" capture="environment" hidden>
 <input type="file" id="importInput" accept="image/*" multiple hidden>
 
-<script src="jspdf.umd.min.js"></script>
 <script>
 "use strict";
 const $ = s => document.querySelector(s);
@@ -516,9 +515,11 @@ async function renderPage(page, srcCanvas) {
   cv.imshow(out, res); res.delete();
   page.w = out.width; page.h = out.height;
   page.out = await toBlob(out, 'image/jpeg', 0.85);
+  page.thumb = await thumbFrom(out);
   freeCanvas(out);
   if (page.url) URL.revokeObjectURL(page.url);
   page.url = URL.createObjectURL(page.out);
+  setThumbUrl(page);
   return page;
 }
 function similarity(a, b) { // normalized cross-correlation of two fingerprints, or null if too flat to judge
@@ -529,6 +530,27 @@ function similarity(a, b) { // normalized cross-correlation of two fingerprints,
   let num = 0, da = 0, db = 0; for (let i = 0; i < n; i++) { const x = a[i] - ma, y = b[i] - mb; num += x * y; da += x * x; db += y * y; }
   if (Math.sqrt(da / n) < 4 || Math.sqrt(db / n) < 4) return null;
   return num / Math.sqrt(da * db);
+}
+
+// ---------- thumbnails (small images for the grid, so 40+ pages don't blow memory) ----------
+async function thumbFrom(canvas) {
+  const s = 360 / Math.max(canvas.width, canvas.height);
+  const t = document.createElement('canvas'); t.width = Math.max(1, Math.round(canvas.width * s)); t.height = Math.max(1, Math.round(canvas.height * s));
+  const x = t.getContext('2d'); x.imageSmoothingQuality = 'high'; x.drawImage(canvas, 0, 0, t.width, t.height);
+  const b = await toBlob(t, 'image/jpeg', 0.8); freeCanvas(t); return b;
+}
+function setThumbUrl(p) { if (p.turl) URL.revokeObjectURL(p.turl); p.turl = p.thumb ? URL.createObjectURL(p.thumb) : null; }
+let backfilling = false;
+async function backfillThumbs() { // pages saved by older versions have no thumbnail: make them one at a time
+  if (backfilling) return; backfilling = true;
+  try {
+    for (const p of S.pages.slice()) {
+      if (p.thumb || !p.out) continue;
+      try { const c = await blobToCanvas(p.out); p.thumb = await thumbFrom(c); freeCanvas(c); setThumbUrl(p); await savePage(p); } catch (e) { console.warn('thumb', e); }
+      refreshThumb(); if ($('#pages').classList.contains('on')) renderGrid();
+      await sleep(30);
+    }
+  } finally { backfilling = false; }
 }
 
 // ---------- storage (IndexedDB, survives reloads) ----------
@@ -550,14 +572,15 @@ async function dbOp(mode, fn) {
     });
   } catch (e) { console.warn('db', e); }
 }
-const savePage = p => dbOp('readwrite', st => st.put({id: p.id, order: p.order, orig: p.orig, out: p.out, corners: p.corners, filter: p.filter, rot: p.rot, w: p.w, h: p.h, sig: p.sig}));
+const savePage = p => dbOp('readwrite', st => st.put({id: p.id, order: p.order, orig: p.orig, out: p.out, corners: p.corners, filter: p.filter, rot: p.rot, w: p.w, h: p.h, sig: p.sig, thumb: p.thumb}));
 const deletePageDb = id => dbOp('readwrite', st => st.delete(id));
 const clearDb = () => dbOp('readwrite', st => st.clear());
 async function loadPages() {
   const all = await dbOp('readonly', st => st.getAll()) || [];
   all.sort((a, b) => a.order - b.order);
-  for (const p of all) { p.url = URL.createObjectURL(p.out); S.pages.push(p); }
+  for (const p of all) { p.url = URL.createObjectURL(p.out); setThumbUrl(p); S.pages.push(p); }
   refreshThumb();
+  backfillThumbs();
 }
 function renumber() { S.pages.forEach((p, i) => { if (p.order !== i) { p.order = i; savePage(p); } }); }
 
@@ -638,7 +661,7 @@ async function addFiles(files) { for (const f of files) enqueue({blob: f}); }
 function pendingCount() { return S.shooting + S.queue.length + (S.processing ? 1 : 0); }
 function refreshThumb() {
   const last = S.pages[S.pages.length - 1], pend = pendingCount();
-  $('#thumbBtn').style.backgroundImage = last ? `url(${last.url})` : 'none';
+  $('#thumbBtn').style.backgroundImage = last && last.turl ? `url(${last.turl})` : 'none';
   $('#countBadge').textContent = S.pages.length + pend;   // counts every shot immediately
   $('#thumbBtn').classList.toggle('busy', pend > 0);
   const q = $('#queueInfo'); if (q) q.textContent = pend ? `Processing ${pend}…` : '';
@@ -655,7 +678,8 @@ function renderGrid() {
   if (!S.pages.length) g.innerHTML = '<div class="empty">No pages yet.<br>Tap “‹ Scan” to start.</div>';
   S.pages.forEach((p, i) => {
     const d = document.createElement('button'); d.className = 'card';
-    d.innerHTML = `<img src="${p.url}" alt=""><span class="n">${i + 1}</span>`;
+    d.innerHTML = p.turl ? `<img src="${p.turl}" alt="" loading="lazy"><span class="n">${i + 1}</span>` : `<span class="spinner" style="position:absolute;left:50%;top:50%;margin:-11px"></span><span class="n">${i + 1}</span>`;
+    if (!p.turl) d.style.background = '#222';
     d.onclick = () => openViewer(i); g.appendChild(d);
   });
   for (let k = 0, pend = pendingCount(); k < pend; k++) { const d = document.createElement('div'); d.className = 'card'; d.style.cssText = 'background:#222;display:flex;align-items:center;justify-content:center'; d.innerHTML = '<span class="spinner"></span>'; g.appendChild(d); }
@@ -701,7 +725,7 @@ $('#viewDelete').onclick = async () => {
   el.addEventListener('pointercancel', () => x0 = null);
 })();
 async function deletePage(i) {
-  const [p] = S.pages.splice(i, 1); if (!p) return; URL.revokeObjectURL(p.url); await deletePageDb(p.id); renumber(); refreshThumb();
+  const [p] = S.pages.splice(i, 1); if (!p) return; URL.revokeObjectURL(p.url); if (p.turl) URL.revokeObjectURL(p.turl); await deletePageDb(p.id); renumber(); refreshThumb();
 }
 
 // ---------- editor ----------
@@ -811,23 +835,60 @@ document.addEventListener('keydown', e => {
 });
 
 // ---------- export ----------
-const blobToDataURL = b => new Promise(r => { const f = new FileReader(); f.onload = () => r(f.result); f.readAsDataURL(b); });
+// Minimal streaming PDF writer: each page's JPEG Blob is embedded as-is (DCTDecode).
+// No base64, no giant strings, so 40+ pages don't exhaust iPhone memory.
+async function jpegInfo(blob) {
+  const b = new Uint8Array(await blob.slice(0, Math.min(blob.size, 262144)).arrayBuffer());
+  let i = 2;
+  while (i + 9 < b.length) {
+    if (b[i] !== 0xFF) { i++; continue; }
+    const m = b[i + 1];
+    if (m === 0xD8 || m === 0x01 || (m >= 0xD0 && m <= 0xD7)) { i += 2; continue; }
+    const len = (b[i + 2] << 8) | b[i + 3];
+    if ((m >= 0xC0 && m <= 0xCF) && m !== 0xC4 && m !== 0xC8 && m !== 0xCC)
+      return {h: (b[i + 5] << 8) | b[i + 6], w: (b[i + 7] << 8) | b[i + 8], comps: b[i + 9]};
+    i += 2 + len;
+  }
+  return null;
+}
+async function buildPdf(pages, onProgress) {
+  const enc = new TextEncoder(), parts = [], offsets = [];
+  let pos = 0;
+  const push = x => { if (typeof x === 'string') x = enc.encode(x); parts.push(x); pos += (x.size ?? x.length); };
+  const obj = (id, body) => { offsets[id] = pos; push(`${id} 0 obj\n${body}\nendobj\n`); };
+  push('%PDF-1.4\n'); push(new Uint8Array([37, 226, 227, 207, 211, 10]));
+  const n = pages.length, size = 3 + 3 * n;
+  obj(1, '<< /Type /Catalog /Pages 2 0 R >>');
+  obj(2, `<< /Type /Pages /Kids [${pages.map((_, i) => `${3 + 3 * i} 0 R`).join(' ')}] /Count ${n} >>`);
+  for (let i = 0; i < n; i++) {
+    const p = pages[i], blob = p.out, info = (await jpegInfo(blob)) || {w: p.w, h: p.h, comps: 3};
+    const pid = 3 + 3 * i, iid = pid + 1, cid = pid + 2;
+    const W = 595.28, H = +(W * info.h / info.w).toFixed(2);
+    obj(pid, `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${W} ${H}] /Resources << /XObject << /Im0 ${iid} 0 R >> >> /Contents ${cid} 0 R >>`);
+    const cs = info.comps === 1 ? '/DeviceGray' : info.comps === 4 ? '/DeviceCMYK' : '/DeviceRGB';
+    offsets[iid] = pos;
+    push(`${iid} 0 obj\n<< /Type /XObject /Subtype /Image /Width ${info.w} /Height ${info.h} /ColorSpace ${cs} /BitsPerComponent 8 /Filter /DCTDecode /Length ${blob.size} >>\nstream\n`);
+    push(blob);
+    push('\nendstream\nendobj\n');
+    const content = `q ${W} 0 0 ${H} 0 0 cm /Im0 Do Q`;
+    obj(cid, `<< /Length ${content.length} >>\nstream\n${content}\nendstream`);
+    if (onProgress) onProgress(i + 1, n);
+  }
+  const xref = pos;
+  let x = `xref\n0 ${size}\n0000000000 65535 f \n`;
+  for (let id = 1; id < size; id++) x += String(offsets[id]).padStart(10, '0') + ' 00000 n \n';
+  push(x + `trailer\n<< /Size ${size} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`);
+  return new Blob(parts, {type: 'application/pdf'});
+}
 let pdfFile = null, pdfUrl = null;
 $('#exportBtn').onclick = async () => {
   if (!S.pages.length) return;
-  if (!window.jspdf) { alert('PDF library failed to load — check your connection.'); return; }
-  const btn = $('#exportBtn'); btn.textContent = 'Building…'; btn.disabled = true;
+  const btn = $('#exportBtn'); btn.disabled = true;
   try {
-    const {jsPDF} = window.jspdf; let doc = null;
-    for (const p of S.pages) {
-      const W = 595.28, H = W * p.h / p.w, o = W > H ? 'l' : 'p';
-      if (!doc) doc = new jsPDF({unit: 'pt', format: [W, H], orientation: o, compress: true}); else doc.addPage([W, H], o);
-      doc.addImage(await blobToDataURL(p.out), 'JPEG', 0, 0, W, H);
-    }
+    const blob = await buildPdf(S.pages, (i, n) => btn.textContent = `Building ${i}/${n}…`);
     const name = (($('#docName').value || defaultName()).replace(/[\\/:*?"<>|]+/g, '-').trim() || 'Scan') + '.pdf';
-    const blob = doc.output('blob');
     pdfFile = new File([blob], name, {type: 'application/pdf'});
-    if (pdfUrl) URL.revokeObjectURL(pdfUrl); pdfUrl = URL.createObjectURL(blob);
+    if (pdfUrl) URL.revokeObjectURL(pdfUrl); pdfUrl = URL.createObjectURL(pdfFile);
     $('#dlLink').href = pdfUrl; $('#dlLink').download = name;
     $('#sheetMsg').textContent = `${name} · ${S.pages.length} page${S.pages.length > 1 ? 's' : ''} · ${(blob.size / 1048576).toFixed(1)} MB`;
     $('#shareBtn').style.display = navigator.canShare && navigator.canShare({files: [pdfFile]}) ? '' : 'none';
@@ -866,11 +927,11 @@ $('#nativeCam').onchange = e => { addFiles([...e.target.files]); e.target.value 
 $('#importInput').onchange = e => { addFiles([...e.target.files]); e.target.value = ''; };
 $('#clearBtn').onclick = async () => {
   if (!S.pages.length || !confirm(`Delete all ${S.pages.length} pages?`)) return;
-  S.pages.forEach(p => URL.revokeObjectURL(p.url)); S.pages = []; await clearDb(); $('#docName').value = defaultName(); refreshThumb(); renderGrid();
+  S.pages.forEach(p => { URL.revokeObjectURL(p.url); if (p.turl) URL.revokeObjectURL(p.turl); }); S.pages = []; await clearDb(); $('#docName').value = defaultName(); refreshThumb(); renderGrid();
 };
 
 // test hooks (desktop verification)
-window.QS = {detect, analyze, refineQuad, renderPage, similarity, capture, cvReady, S, get ml() { return ml; }, get mlState() { return mlState; }};
+window.QS = {buildPdf, backfillThumbs, detect, analyze, refineQuad, renderPage, similarity, capture, cvReady, S, get ml() { return ml; }, get mlState() { return mlState; }};
 
 $('#docName').value = defaultName();
 syncTop();

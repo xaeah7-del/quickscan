@@ -1,0 +1,735 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,user-scalable=no">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="QuickScan">
+<meta name="theme-color" content="#000000">
+<title>QuickScan</title>
+<style>
+  :root{--accent:#34d399;--bg:#0b0b0c;--panel:#17171a;--text:#f4f4f5;--muted:#a1a1aa;
+    --st:env(safe-area-inset-top);--sb:env(safe-area-inset-bottom)}
+  *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+  html,body{margin:0;height:100%;background:#000;color:var(--text);
+    font:15px/1.35 -apple-system,BlinkMacSystemFont,"SF Pro Text",system-ui,sans-serif;overflow:hidden;
+    -webkit-user-select:none;user-select:none;overscroll-behavior:none}
+  button{font:inherit;color:inherit;background:none;border:0;padding:0;cursor:pointer}
+  .screen{position:fixed;inset:0;display:none;flex-direction:column}
+  .screen.on{display:flex}
+
+  /* camera */
+  #cam{background:#000}
+  #stage{position:relative;flex:1;overflow:hidden}
+  #video,#overlay{position:absolute;inset:0;width:100%;height:100%}
+  #video{object-fit:contain;background:#000}
+  #overlay{pointer-events:none}
+  .topbar{position:absolute;left:0;right:0;top:0;padding:calc(var(--st) + 8px) 12px 8px;display:flex;gap:8px;align-items:center;
+    background:linear-gradient(#000c,#0000);z-index:3}
+  .pill{background:#ffffff1f;backdrop-filter:blur(10px);-webkit-backdrop-filter:blur(10px);border-radius:999px;padding:7px 12px;
+    font-size:13px;font-weight:600;white-space:nowrap}
+  .pill.on{background:var(--accent);color:#04120c}
+  .grow{flex:1}
+  #status{position:absolute;left:50%;transform:translateX(-50%);top:calc(var(--st) + 56px);z-index:3;font-size:13px;
+    background:#000a;padding:6px 12px;border-radius:999px;color:#fff;transition:opacity .3s;pointer-events:none;white-space:nowrap}
+  .bottombar{padding:14px 22px calc(var(--sb) + 18px);display:flex;align-items:center;justify-content:space-between;background:#000}
+  #thumbBtn{width:56px;height:56px;border-radius:10px;background:#222 center/cover no-repeat;border:2px solid #fff3;position:relative}
+  #thumbBtn .badge{position:absolute;top:-8px;right:-8px;min-width:22px;height:22px;border-radius:11px;background:var(--accent);color:#04120c;
+    font-size:12px;font-weight:700;display:flex;align-items:center;justify-content:center;padding:0 6px}
+  #thumbBtn .spin{position:absolute;inset:0;display:none;align-items:center;justify-content:center;background:#0008;border-radius:8px}
+  #thumbBtn.busy .spin{display:flex}
+  #shutter{width:76px;height:76px;border-radius:50%;position:relative;display:flex;align-items:center;justify-content:center}
+  #shutter svg{position:absolute;inset:0}
+  #shutter .core{width:60px;height:60px;border-radius:50%;background:#fff;transition:transform .1s}
+  #shutter:active .core{transform:scale(.9)}
+  #doneBtn{min-width:56px;text-align:right;font-weight:700;font-size:16px;color:var(--accent)}
+  #flash{position:absolute;inset:0;background:#fff;opacity:0;pointer-events:none;transition:opacity .25s;z-index:4}
+  #fallback{position:absolute;inset:0;display:none;flex-direction:column;align-items:center;justify-content:center;gap:14px;padding:30px;text-align:center;z-index:2}
+  #fallback.on{display:flex}
+  #fallback p{color:var(--muted);max-width:320px;margin:0}
+  .bigbtn{background:var(--accent);color:#04120c;font-weight:700;padding:14px 22px;border-radius:14px;font-size:16px}
+  .ghost{background:#ffffff1a;color:#fff;font-weight:600;padding:12px 18px;border-radius:12px}
+  .spinner{width:22px;height:22px;border:3px solid #fff4;border-top-color:#fff;border-radius:50%;animation:sp 0.8s linear infinite}
+  @keyframes sp{to{transform:rotate(360deg)}}
+
+  /* pages */
+  #pages{background:var(--bg)}
+  .hdr{padding:calc(var(--st) + 10px) 14px 10px;display:flex;align-items:center;gap:10px;border-bottom:1px solid #ffffff12}
+  .hdr h1{font-size:18px;margin:0;flex:1}
+  .hdr input{flex:1;min-width:0;background:#ffffff10;border:1px solid #ffffff1a;border-radius:10px;color:#fff;font:inherit;font-weight:600;padding:8px 10px;-webkit-user-select:text;user-select:text}
+  #grid{flex:1;overflow:auto;padding:14px;display:grid;grid-template-columns:repeat(auto-fill,minmax(140px,1fr));gap:14px;align-content:start;-webkit-overflow-scrolling:touch}
+  .card{position:relative;background:#fff;border-radius:8px;overflow:hidden;aspect-ratio:0.72;box-shadow:0 2px 10px #0006}
+  .card img{width:100%;height:100%;object-fit:contain;background:#2a2a2e;display:block}
+  .card .n{position:absolute;left:6px;bottom:6px;background:#000b;color:#fff;font-size:12px;font-weight:700;padding:2px 8px;border-radius:999px}
+  .empty{grid-column:1/-1;color:var(--muted);text-align:center;margin-top:60px}
+  .footer{padding:12px 14px calc(var(--sb) + 12px);display:flex;gap:10px;border-top:1px solid #ffffff12;background:var(--bg)}
+  .footer button{flex:1}
+
+  /* edit */
+  #edit{background:#000}
+  #editWrap{flex:1;position:relative;overflow:hidden;touch-action:none}
+  #editCanvas{position:absolute;left:0;top:0}
+  .handle{position:absolute;width:44px;height:44px;margin:-22px 0 0 -22px;border-radius:50%;touch-action:none;z-index:2}
+  .handle::after{content:"";position:absolute;inset:12px;border-radius:50%;background:#fff;border:3px solid var(--accent);box-shadow:0 1px 6px #000a}
+  #loupe{position:absolute;width:120px;height:120px;border-radius:50%;border:3px solid #fff;box-shadow:0 4px 16px #000c;display:none;z-index:3;pointer-events:none}
+  .seg{display:flex;background:#ffffff14;border-radius:10px;padding:3px;gap:3px}
+  .seg button{flex:1;padding:8px 6px;border-radius:8px;font-size:13px;font-weight:600;color:var(--muted)}
+  .seg button.on{background:#fff;color:#000}
+  .tools{padding:10px 14px calc(var(--sb) + 12px);display:flex;flex-direction:column;gap:10px;background:#000}
+  .row{display:flex;gap:8px}
+  .row button{flex:1}
+  .danger{color:#f87171}
+
+  /* sheet */
+  #sheet{position:fixed;inset:0;background:#000a;display:none;align-items:flex-end;z-index:20}
+  #sheet.on{display:flex}
+  #sheet .box{width:100%;background:var(--panel);border-radius:18px 18px 0 0;padding:20px 18px calc(var(--sb) + 18px);display:flex;flex-direction:column;gap:12px}
+  #sheet h2{margin:0;font-size:18px}
+  #sheet p{margin:0;color:var(--muted)}
+  #sheet a{text-align:center;text-decoration:none}
+</style>
+</head>
+<body>
+
+<!-- CAMERA -->
+<section id="cam" class="screen on">
+  <div id="stage">
+    <video id="video" playsinline muted autoplay></video>
+    <canvas id="overlay"></canvas>
+    <div id="flash"></div>
+    <div class="topbar">
+      <button id="autoBtn" class="pill on">Auto</button>
+      <button id="filterBtn" class="pill">Color</button>
+      <span class="grow"></span>
+      <button id="torchBtn" class="pill" style="display:none">Flash</button>
+      <button id="importBtn" class="pill">Photos</button>
+    </div>
+    <div id="status">Starting camera…</div>
+    <div id="fallback">
+      <p id="fallbackMsg">Live camera isn't available here.</p>
+      <button class="bigbtn" id="nativeCamBtn">Take photo</button>
+      <button class="ghost" id="retryCamBtn">Try live camera again</button>
+    </div>
+  </div>
+  <div class="bottombar">
+    <button id="thumbBtn" aria-label="Pages"><span class="badge" id="countBadge">0</span><span class="spin"><span class="spinner"></span></span></button>
+    <button id="shutter" aria-label="Capture">
+      <svg viewBox="0 0 76 76"><circle cx="38" cy="38" r="35" fill="none" stroke="#fff" stroke-width="4" opacity=".9"/>
+        <circle id="ring" cx="38" cy="38" r="35" fill="none" stroke="#34d399" stroke-width="5" stroke-linecap="round"
+          stroke-dasharray="220" stroke-dashoffset="220" transform="rotate(-90 38 38)"/></svg>
+      <span class="core"></span>
+    </button>
+    <button id="doneBtn">Done</button>
+  </div>
+</section>
+
+<!-- PAGES -->
+<section id="pages" class="screen">
+  <div class="hdr">
+    <button id="backToCam" class="pill">‹ Scan</button>
+    <input id="docName" value="" aria-label="Document name">
+  </div>
+  <div id="grid"></div>
+  <div class="footer">
+    <button class="ghost" id="clearBtn">Clear</button>
+    <button class="ghost" id="importBtn2">Add photos</button>
+    <button class="bigbtn" id="exportBtn">Export PDF</button>
+  </div>
+</section>
+
+<!-- EDIT -->
+<section id="edit" class="screen">
+  <div class="hdr">
+    <button id="editCancel" class="pill">Cancel</button>
+    <h1 id="editTitle" style="text-align:center">Page</h1>
+    <button id="editSave" class="pill on">Save</button>
+  </div>
+  <div id="editWrap">
+    <canvas id="editCanvas"></canvas>
+    <div class="handle" data-i="0"></div><div class="handle" data-i="1"></div>
+    <div class="handle" data-i="2"></div><div class="handle" data-i="3"></div>
+    <canvas id="loupe" width="240" height="240"></canvas>
+  </div>
+  <div class="tools">
+    <div class="seg" id="editFilter">
+      <button data-f="orig">Original</button><button data-f="color">Color</button><button data-f="bw">B&amp;W</button>
+    </div>
+    <div class="row">
+      <button class="ghost" id="editRotate">Rotate ↻</button>
+      <button class="ghost" id="editFull">Full frame</button>
+      <button class="ghost" id="editAuto">Re-detect</button>
+    </div>
+    <div class="row">
+      <button class="ghost" id="editLeft">◀ Move</button>
+      <button class="ghost" id="editRight">Move ▶</button>
+      <button class="ghost danger" id="editDelete">Delete</button>
+    </div>
+  </div>
+</section>
+
+<!-- EXPORT SHEET -->
+<div id="sheet">
+  <div class="box">
+    <h2 id="sheetTitle">PDF ready</h2>
+    <p id="sheetMsg"></p>
+    <button class="bigbtn" id="shareBtn">Share / Save to Files</button>
+    <a class="ghost" id="dlLink" download>Download</a>
+    <button class="ghost" id="sheetClose">Close</button>
+  </div>
+</div>
+
+<input type="file" id="nativeCam" accept="image/*" capture="environment" hidden>
+<input type="file" id="importInput" accept="image/*" multiple hidden>
+
+<script src="jspdf.umd.min.js"></script>
+<script>
+"use strict";
+const $ = s => document.querySelector(s);
+const video = $('#video'), overlay = $('#overlay'), octx = overlay.getContext('2d');
+
+// ---------- state ----------
+const S = {
+  pages: [],            // {id, order, orig:Blob, out:Blob, url, corners, filter, rot, w, h}
+  auto: localStorage.qsAuto !== '0',
+  filter: localStorage.qsFilter || 'color',
+  stream: null, track: null, torch: false,
+  quad: null, stable: 0, miss: 0, armed: true, capSig: null, lastSig: null,
+  queue: [], processing: false,
+};
+const FILTERS = ['color', 'bw', 'orig'], FNAME = {color: 'Color', bw: 'B&W', orig: 'Original'};
+const DET = 480;          // live detection resolution (long side)
+const AUTO_FRAMES = 7;    // stable detections needed before auto capture
+const MAX_OUT = 2800;     // max long side of output page
+
+// ---------- OpenCV loading ----------
+let cvResolve; const cvReady = new Promise(r => cvResolve = r);
+let cvOk = false;
+(function loadCv() {
+  const s = document.createElement('script');
+  s.async = true;
+  s.src = 'opencv.js';
+  let triedCdn = false;
+  s.onload = () => {
+    if (window.cv && typeof window.cv.then === 'function' && !window.cv.Mat) {
+      try { window.cv.then(m => { window.cv = m; }); } catch (e) {}
+    }
+    const t0 = Date.now();
+    (function poll() {
+      if (window.cv && typeof cv.Mat === 'function' && cv.getPerspectiveTransform) { cvOk = true; cvResolve(); setStatus('Point at a page', 1500); return; }
+      if (Date.now() - t0 > 60000) { setStatus('Edge detector failed to load'); return; }
+      setTimeout(poll, 100);
+    })();
+  };
+  s.onerror = () => {
+    if (triedCdn) return setStatus('Could not load edge detector (offline?)');
+    triedCdn = true; const s2 = document.createElement('script'); s2.async = true;
+    s2.src = 'https://docs.opencv.org/4.10.0/opencv.js'; s2.onload = s.onload; s2.onerror = s.onerror; document.head.appendChild(s2);
+  };
+  document.head.appendChild(s);
+})();
+
+// ---------- status ----------
+let statusTimer;
+function setStatus(msg, hideAfter) {
+  const el = $('#status'); el.textContent = msg; el.style.opacity = 1;
+  clearTimeout(statusTimer);
+  if (hideAfter) statusTimer = setTimeout(() => el.style.opacity = 0, hideAfter);
+}
+
+// ---------- geometry ----------
+const dist = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
+function orderQuad(p) {
+  const cx = p.reduce((s, q) => s + q.x, 0) / 4, cy = p.reduce((s, q) => s + q.y, 0) / 4;
+  const sorted = p.slice().sort((a, b) => Math.atan2(a.y - cy, a.x - cx) - Math.atan2(b.y - cy, b.x - cx));
+  // sorted clockwise in screen coords starting from ~left; rotate so first = top-left (min x+y)
+  let k = 0; for (let i = 1; i < 4; i++) if (sorted[i].x + sorted[i].y < sorted[k].x + sorted[k].y) k = i;
+  return [0, 1, 2, 3].map(i => sorted[(k + i) % 4]); // tl, tr, br, bl
+}
+function polyArea(p) { let a = 0; for (let i = 0; i < p.length; i++) { const j = (i + 1) % p.length; a += p[i].x * p[j].y - p[j].x * p[i].y; } return Math.abs(a) / 2; }
+const scaleQuad = (q, s) => q.map(p => ({x: p.x * s, y: p.y * s}));
+const fullQuad = (w, h) => [{x: 0, y: 0}, {x: w, y: 0}, {x: w, y: h}, {x: 0, y: h}];
+
+// ---------- edge / document detection ----------
+function medianOf(mat) {
+  const h = new Uint32Array(256), d = mat.data; for (let i = 0; i < d.length; i++) h[d[i]]++;
+  let acc = 0, half = d.length / 2; for (let i = 0; i < 256; i++) { acc += h[i]; if (acc >= half) return i; } return 128;
+}
+function pickQuad(contours, W, H, maxFrac) {
+  const imgArea = W * H, cands = [];
+  for (let i = 0; i < contours.size(); i++) {
+    const c = contours.get(i), a = cv.contourArea(c);
+    if (a > imgArea * 0.1) cands.push({c, a}); else c.delete();
+  }
+  cands.sort((x, y) => y.a - x.a);
+  let res = null;
+  for (const {c} of cands) {
+    if (!res) {
+      const hull = new cv.Mat(); cv.convexHull(c, hull, false, true);
+      const peri = cv.arcLength(hull, true);
+      for (const eps of [0.02, 0.03, 0.045, 0.06, 0.08, 0.1]) {
+        const ap = new cv.Mat(); cv.approxPolyDP(hull, ap, eps * peri, true);
+        const n = ap.rows;
+        if (n === 4) {
+          const pts = []; for (let j = 0; j < 4; j++) pts.push({x: ap.data32S[j * 2], y: ap.data32S[j * 2 + 1]});
+          const pa = polyArea(pts);
+          if (pa > imgArea * 0.1 && pa < imgArea * maxFrac) res = orderQuad(pts);
+        }
+        ap.delete();
+        if (n <= 4) break;
+      }
+      hull.delete();
+    }
+    c.delete();
+  }
+  return res;
+}
+// returns quad in canvas coordinates or null
+function detectQuad(canvas, maxFrac = 0.97) {
+  if (!cvOk) return null;
+  const src = cv.imread(canvas), W = src.cols, H = src.rows;
+  const gray = new cv.Mat(), work = new cv.Mat(), edges = new cv.Mat(), hier = new cv.Mat();
+  let res = null;
+  try {
+    cv.cvtColor(src, gray, cv.COLOR_RGBA2GRAY);
+    cv.GaussianBlur(gray, gray, new cv.Size(5, 5), 0);
+    const k = cv.getStructuringElement(cv.MORPH_RECT, new cv.Size(9, 9));
+    cv.morphologyEx(gray, work, cv.MORPH_CLOSE, k, new cv.Point(-1, -1), 2); // wipe out text, keep page silhouette
+    k.delete();
+    for (let pass = 0; pass < 3 && !res; pass++) {
+      if (pass === 0) {
+        const m = medianOf(work), lo = Math.max(10, 0.66 * m), hi = Math.min(255, 1.33 * m + 20);
+        cv.Canny(work, edges, lo, hi);
+        const k2 = cv.getStructuringElement(cv.MORPH_RECT, new cv.Size(3, 3)); cv.dilate(edges, edges, k2); k2.delete();
+      } else if (pass === 1) {
+        cv.Canny(work, edges, 20, 60);
+        const k2 = cv.getStructuringElement(cv.MORPH_RECT, new cv.Size(5, 5)); cv.dilate(edges, edges, k2); k2.delete();
+      } else {
+        cv.threshold(work, edges, 0, 255, cv.THRESH_BINARY + cv.THRESH_OTSU);
+      }
+      const contours = new cv.MatVector();
+      cv.findContours(edges, contours, hier, cv.RETR_LIST, cv.CHAIN_APPROX_SIMPLE);
+      res = pickQuad(contours, W, H, maxFrac);
+      contours.delete();
+    }
+  } catch (e) { console.warn('detect', e); }
+  src.delete(); gray.delete(); work.delete(); edges.delete(); hier.delete();
+  return res;
+}
+
+// ---------- enhancement ----------
+function divideByBackground(plane) { // plane: CV_8UC1 -> flattened illumination
+  const small = new cv.Mat(), bg = new cv.Mat(), out = new cv.Mat();
+  const f = 8, sz = new cv.Size(Math.max(8, Math.round(plane.cols / f)), Math.max(8, Math.round(plane.rows / f)));
+  cv.resize(plane, small, sz, 0, 0, cv.INTER_AREA);
+  const k = cv.getStructuringElement(cv.MORPH_RECT, new cv.Size(5, 5));
+  cv.dilate(small, small, k); k.delete();
+  cv.medianBlur(small, small, 15);
+  cv.resize(small, bg, new cv.Size(plane.cols, plane.rows), 0, 0, cv.INTER_LINEAR);
+  cv.divide(plane, bg, out, 255);
+  small.delete(); bg.delete();
+  return out;
+}
+function enhance(rgb, mode) {
+  const out = new cv.Mat();
+  if (mode === 'bw') {
+    const g = new cv.Mat(); cv.cvtColor(rgb, g, cv.COLOR_RGB2GRAY);
+    const d = divideByBackground(g); g.delete();
+    d.convertTo(out, -1, 1.55, -100);
+    d.delete();
+  } else if (mode === 'color') {
+    const ch = new cv.MatVector(); cv.split(rgb, ch);
+    const merged = new cv.MatVector();
+    for (let i = 0; i < 3; i++) { const p = ch.get(i); const d = divideByBackground(p); merged.push_back(d); p.delete(); d.delete(); }
+    const m = new cv.Mat(); cv.merge(merged, m);
+    m.convertTo(out, -1, 1.15, -28);
+    m.delete(); ch.delete(); merged.delete();
+  } else rgb.copyTo(out);
+  return out;
+}
+
+// ---------- rendering a page ----------
+const toBlob = (c, type = 'image/jpeg', q = 0.88) => new Promise(r => c.toBlob(r, type, q));
+function freeCanvas(c) { c.width = c.height = 0; }
+async function blobToCanvas(blob) {
+  const url = URL.createObjectURL(blob);
+  try {
+    const img = new Image(); img.src = url; await img.decode();
+    const c = document.createElement('canvas'); c.width = img.naturalWidth; c.height = img.naturalHeight;
+    c.getContext('2d').drawImage(img, 0, 0); return c;
+  } finally { URL.revokeObjectURL(url); }
+}
+async function renderPage(page, srcCanvas) {
+  await cvReady;
+  const own = !srcCanvas; const canvas = srcCanvas || await blobToCanvas(page.orig);
+  const src = cv.imread(canvas);
+  if (own) freeCanvas(canvas);
+  const [tl, tr, br, bl] = page.corners;
+  let ow = Math.max(dist(tl, tr), dist(bl, br)), oh = Math.max(dist(tl, bl), dist(tr, br));
+  const cap = MAX_OUT / Math.max(ow, oh); if (cap < 1) { ow *= cap; oh *= cap; }
+  ow = Math.max(16, Math.round(ow)); oh = Math.max(16, Math.round(oh));
+  const sTri = cv.matFromArray(4, 1, cv.CV_32FC2, [tl.x, tl.y, tr.x, tr.y, br.x, br.y, bl.x, bl.y]);
+  const dTri = cv.matFromArray(4, 1, cv.CV_32FC2, [0, 0, ow, 0, ow, oh, 0, oh]);
+  const M = cv.getPerspectiveTransform(sTri, dTri);
+  const warped = new cv.Mat();
+  cv.warpPerspective(src, warped, M, new cv.Size(ow, oh), cv.INTER_LINEAR, cv.BORDER_REPLICATE);
+  src.delete(); sTri.delete(); dTri.delete(); M.delete();
+  cv.cvtColor(warped, warped, cv.COLOR_RGBA2RGB);
+  let res = enhance(warped, page.filter); warped.delete();
+  const rot = ((page.rot || 0) % 4 + 4) % 4;
+  if (rot) { const r = new cv.Mat(); cv.rotate(res, r, [0, cv.ROTATE_90_CLOCKWISE, cv.ROTATE_180, cv.ROTATE_90_COUNTERCLOCKWISE][rot]); res.delete(); res = r; }
+  const out = document.createElement('canvas');
+  cv.imshow(out, res); res.delete();
+  page.w = out.width; page.h = out.height;
+  page.out = await toBlob(out, 'image/jpeg', 0.85);
+  freeCanvas(out);
+  if (page.url) URL.revokeObjectURL(page.url);
+  page.url = URL.createObjectURL(page.out);
+  return page;
+}
+
+// ---------- storage (IndexedDB, survives reloads) ----------
+let dbP = null;
+function db() {
+  if (!dbP) dbP = new Promise((res, rej) => {
+    const r = indexedDB.open('quickscan', 1);
+    r.onupgradeneeded = () => r.result.createObjectStore('pages', {keyPath: 'id'});
+    r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error);
+  });
+  return dbP;
+}
+async function dbOp(mode, fn) {
+  try {
+    const d = await db();
+    return await new Promise((res, rej) => {
+      const tx = d.transaction('pages', mode), st = tx.objectStore('pages'); const r = fn(st);
+      tx.oncomplete = () => res(r && r.result); tx.onerror = () => rej(tx.error);
+    });
+  } catch (e) { console.warn('db', e); }
+}
+const savePage = p => dbOp('readwrite', st => st.put({id: p.id, order: p.order, orig: p.orig, out: p.out, corners: p.corners, filter: p.filter, rot: p.rot, w: p.w, h: p.h}));
+const deletePageDb = id => dbOp('readwrite', st => st.delete(id));
+const clearDb = () => dbOp('readwrite', st => st.clear());
+async function loadPages() {
+  const all = await dbOp('readonly', st => st.getAll()) || [];
+  all.sort((a, b) => a.order - b.order);
+  for (const p of all) { p.url = URL.createObjectURL(p.out); S.pages.push(p); }
+  refreshThumb();
+}
+function renumber() { S.pages.forEach((p, i) => { if (p.order !== i) { p.order = i; savePage(p); } }); }
+
+// ---------- camera ----------
+async function startCamera() {
+  $('#fallback').classList.remove('on');
+  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+    showFallback(window.isSecureContext ? 'This browser has no live camera access.' :
+      'Live camera needs HTTPS. You can still scan with the native camera:');
+    return;
+  }
+  try {
+    stopCamera();
+    setStatus('Starting camera…');
+    const stream = await navigator.mediaDevices.getUserMedia({audio: false, video: {
+      facingMode: {ideal: 'environment'}, width: {ideal: 3840}, height: {ideal: 2160}}});
+    S.stream = stream; S.track = stream.getVideoTracks()[0];
+    video.srcObject = stream;
+    await video.play().catch(() => {});
+    const caps = S.track.getCapabilities ? S.track.getCapabilities() : {};
+    $('#torchBtn').style.display = caps.torch ? '' : 'none';
+    try { if (caps.focusMode && caps.focusMode.includes('continuous')) await S.track.applyConstraints({advanced: [{focusMode: 'continuous'}]}); } catch (e) {}
+    setStatus(cvOk ? 'Point at a page' : 'Loading edge detector…', cvOk ? 1500 : 0);
+  } catch (e) {
+    console.warn(e);
+    showFallback(e.name === 'NotAllowedError' ? 'Camera permission was denied. Allow it in Settings › Safari › Camera, or use the native camera:' :
+      'Could not start the live camera (' + e.name + ').');
+  }
+}
+function stopCamera() { if (S.stream) S.stream.getTracks().forEach(t => t.stop()); S.stream = S.track = null; }
+function showFallback(msg) { $('#fallbackMsg').textContent = msg; $('#fallback').classList.add('on'); setStatus('', 1); }
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'visible' && $('#cam').classList.contains('on') && (!S.track || S.track.readyState === 'ended')) startCamera();
+});
+
+// ---------- live loop ----------
+const det = document.createElement('canvas'), dctx = det.getContext('2d', {willReadFrequently: true});
+const sigC = document.createElement('canvas'); sigC.width = sigC.height = 16;
+const sigX = sigC.getContext('2d', {willReadFrequently: true});
+function signature(src) {
+  sigX.drawImage(src, 0, 0, 16, 16);
+  const d = sigX.getImageData(0, 0, 16, 16).data, s = new Uint8Array(256);
+  for (let i = 0; i < 256; i++) s[i] = (d[i * 4] + d[i * 4 + 1] * 2 + d[i * 4 + 2]) >> 2;
+  return s;
+}
+const sigDiff = (a, b) => { let t = 0; for (let i = 0; i < 256; i++) t += Math.abs(a[i] - b[i]); return t / 256; };
+
+let lastRun = 0;
+function loop(t) {
+  requestAnimationFrame(loop);
+  if (!$('#cam').classList.contains('on') || !video.videoWidth || t - lastRun < 70) return;
+  lastRun = t;
+  const vw = video.videoWidth, vh = video.videoHeight, s = DET / Math.max(vw, vh);
+  const w = Math.round(vw * s), h = Math.round(vh * s);
+  if (det.width !== w || det.height !== h) { det.width = w; det.height = h; }
+  dctx.drawImage(video, 0, 0, w, h);
+  S.lastSig = signature(det);
+  const q = detectQuad(det);
+  const diag = Math.hypot(vw, vh);
+  if (q) {
+    const qv = scaleQuad(q, 1 / s);
+    if (S.quad && Math.max(...qv.map((p, i) => dist(p, S.quad[i]))) < diag * 0.025) S.stable++; else S.stable = 0;
+    S.quad = S.quad && S.miss < 3 ? qv.map((p, i) => ({x: S.quad[i].x * 0.4 + p.x * 0.6, y: S.quad[i].y * 0.4 + p.y * 0.6})) : qv;
+    S.miss = 0;
+  } else if (++S.miss > 4) { S.quad = null; S.stable = 0; S.armed = true; }
+
+  if (!S.armed && S.capSig && sigDiff(S.lastSig, S.capSig) > 14) S.armed = true;  // page turned / moved
+  drawOverlay();
+  if (S.auto && S.armed && S.quad && S.stable >= AUTO_FRAMES) capture();
+}
+function drawOverlay() {
+  const dpr = window.devicePixelRatio || 1, cw = overlay.clientWidth, ch = overlay.clientHeight;
+  if (overlay.width !== Math.round(cw * dpr)) { overlay.width = Math.round(cw * dpr); overlay.height = Math.round(ch * dpr); }
+  octx.setTransform(dpr, 0, 0, dpr, 0, 0); octx.clearRect(0, 0, cw, ch);
+  const ring = $('#ring');
+  const prog = S.auto && S.armed && S.quad ? Math.min(1, S.stable / AUTO_FRAMES) : 0;
+  ring.setAttribute('stroke-dashoffset', String(220 * (1 - prog)));
+  if (!S.quad) return;
+  const vw = video.videoWidth, vh = video.videoHeight, sc = Math.min(cw / vw, ch / vh);
+  const ox = (cw - vw * sc) / 2, oy = (ch - vh * sc) / 2;
+  const P = S.quad.map(p => ({x: ox + p.x * sc, y: oy + p.y * sc}));
+  octx.beginPath(); P.forEach((p, i) => i ? octx.lineTo(p.x, p.y) : octx.moveTo(p.x, p.y)); octx.closePath();
+  const ok = S.armed;
+  octx.fillStyle = ok ? 'rgba(52,211,153,0.22)' : 'rgba(255,255,255,0.12)'; octx.fill();
+  octx.lineWidth = 3; octx.strokeStyle = ok ? '#34d399' : '#ffffffaa'; octx.lineJoin = 'round'; octx.stroke();
+  octx.fillStyle = octx.strokeStyle;
+  P.forEach(p => { octx.beginPath(); octx.arc(p.x, p.y, 5, 0, Math.PI * 2); octx.fill(); });
+  if (!S.armed && S.auto) setStatus('Captured — turn the page', 900);
+}
+
+// ---------- capture ----------
+function flash() { const f = $('#flash'); f.style.transition = 'none'; f.style.opacity = .7; requestAnimationFrame(() => { f.style.transition = 'opacity .3s'; f.style.opacity = 0; }); }
+function capture() {
+  if (!video.videoWidth) return;
+  const vw = video.videoWidth, vh = video.videoHeight;
+  const c = document.createElement('canvas'); c.width = vw; c.height = vh;
+  c.getContext('2d').drawImage(video, 0, 0, vw, vh);
+  flash();
+  S.armed = false; S.stable = 0; S.capSig = S.lastSig || signature(c);
+  enqueue({canvas: c, hint: S.quad ? S.quad.map(p => ({...p})) : null});
+}
+function enqueue(job) { S.queue.push(job); refreshThumb(); runQueue(); }
+async function runQueue() {
+  if (S.processing) return; S.processing = true;
+  while (S.queue.length) {
+    const job = S.queue.shift(); refreshThumb();
+    try { await processJob(job); } catch (e) { console.error(e); setStatus('Processing failed: ' + e.message, 3000); }
+    freeCanvas(job.canvas);
+  }
+  S.processing = false; refreshThumb();
+}
+async function processJob({canvas, hint}) {
+  await cvReady;
+  const W = canvas.width, H = canvas.height;
+  // refine detection on the still frame at higher resolution
+  const s = Math.min(1, 1000 / Math.max(W, H));
+  const sm = document.createElement('canvas'); sm.width = Math.round(W * s); sm.height = Math.round(H * s);
+  sm.getContext('2d').drawImage(canvas, 0, 0, sm.width, sm.height);
+  let q = detectQuad(sm, 0.995); freeCanvas(sm);
+  q = q && scaleQuad(q, 1 / s);
+  const diag = Math.hypot(W, H);
+  if (hint && (!q || Math.max(...q.map((p, i) => dist(p, hint[i]))) > diag * 0.08)) q = hint;
+  if (!q) q = fullQuad(W, H);
+  const page = {id: Date.now() + '-' + Math.random().toString(36).slice(2, 7), order: S.pages.length,
+    orig: await toBlob(canvas, 'image/jpeg', 0.9), corners: q, filter: S.filter, rot: 0};
+  await renderPage(page, canvas);
+  S.pages.push(page); renumber(); await savePage(page);
+  refreshThumb(); if ($('#pages').classList.contains('on')) renderGrid();
+}
+async function addFiles(files) {
+  for (const f of files) {
+    try { const c = await blobToCanvas(f); enqueue({canvas: c, hint: null}); } catch (e) { console.warn(e); }
+  }
+}
+
+function refreshThumb() {
+  const last = S.pages[S.pages.length - 1];
+  $('#thumbBtn').style.backgroundImage = last ? `url(${last.url})` : 'none';
+  $('#countBadge').textContent = S.pages.length;
+  $('#thumbBtn').classList.toggle('busy', S.queue.length > 0 || S.processing);
+}
+
+// ---------- screens ----------
+function show(id) {
+  document.querySelectorAll('.screen').forEach(s => s.classList.toggle('on', s.id === id));
+  if (id === 'cam') { if (!S.track || S.track.readyState === 'ended') startCamera(); }
+  else if (id === 'pages') renderGrid();
+}
+function renderGrid() {
+  const g = $('#grid'); g.innerHTML = '';
+  if (!S.pages.length) { g.innerHTML = '<div class="empty">No pages yet.<br>Tap “‹ Scan” to start.</div>'; }
+  S.pages.forEach((p, i) => {
+    const d = document.createElement('button'); d.className = 'card';
+    d.innerHTML = `<img src="${p.url}" alt=""><span class="n">${i + 1}</span>`;
+    d.onclick = () => openEditor(i); g.appendChild(d);
+  });
+  const pend = S.queue.length + (S.processing ? 1 : 0);
+  if (pend) { const d = document.createElement('div'); d.className = 'card'; d.style.cssText = 'background:#222;display:flex;align-items:center;justify-content:center'; d.innerHTML = '<span class="spinner"></span>'; g.appendChild(d); }
+  $('#exportBtn').disabled = !S.pages.length; $('#exportBtn').style.opacity = S.pages.length ? 1 : .4;
+}
+function defaultName() { const d = new Date(), z = n => String(n).padStart(2, '0'); return `Scan ${d.getFullYear()}-${z(d.getMonth() + 1)}-${z(d.getDate())} ${z(d.getHours())}.${z(d.getMinutes())}`; }
+
+// ---------- editor ----------
+const E = {i: -1, page: null, img: null, corners: null, filter: 'color', rot: 0, scale: 1, ox: 0, oy: 0, drag: -1};
+async function openEditor(i) {
+  const p = S.pages[i]; E.i = i; E.page = p; E.corners = p.corners.map(c => ({...c})); E.filter = p.filter; E.rot = p.rot || 0;
+  $('#editTitle').textContent = `Page ${i + 1} of ${S.pages.length}`;
+  setSeg(); show('edit');
+  E.img = await blobToCanvas(p.orig);
+  layoutEditor();
+}
+function setSeg() { document.querySelectorAll('#editFilter button').forEach(b => b.classList.toggle('on', b.dataset.f === E.filter)); }
+function layoutEditor() {
+  if (!E.img) return;
+  const wrap = $('#editWrap'), cw = wrap.clientWidth, ch = wrap.clientHeight, pad = 24, dpr = window.devicePixelRatio || 1;
+  const sc = Math.min((cw - pad * 2) / E.img.width, (ch - pad * 2) / E.img.height);
+  E.scale = sc; E.ox = (cw - E.img.width * sc) / 2; E.oy = (ch - E.img.height * sc) / 2;
+  const c = $('#editCanvas'); c.width = Math.round(cw * dpr); c.height = Math.round(ch * dpr); c.style.width = cw + 'px'; c.style.height = ch + 'px';
+  drawEditor();
+}
+function drawEditor() {
+  const c = $('#editCanvas'), x = c.getContext('2d'), dpr = window.devicePixelRatio || 1;
+  x.setTransform(dpr, 0, 0, dpr, 0, 0); x.clearRect(0, 0, c.width, c.height);
+  x.drawImage(E.img, E.ox, E.oy, E.img.width * E.scale, E.img.height * E.scale);
+  const P = E.corners.map(p => ({x: E.ox + p.x * E.scale, y: E.oy + p.y * E.scale}));
+  x.save(); x.fillStyle = 'rgba(0,0,0,0.45)'; x.beginPath(); x.rect(0, 0, c.width, c.height);
+  P.slice().reverse().forEach((p, i) => i ? x.lineTo(p.x, p.y) : x.moveTo(p.x, p.y)); x.closePath(); x.fill('evenodd'); x.restore();
+  x.beginPath(); P.forEach((p, i) => i ? x.lineTo(p.x, p.y) : x.moveTo(p.x, p.y)); x.closePath();
+  x.strokeStyle = '#34d399'; x.lineWidth = 2.5; x.stroke();
+  document.querySelectorAll('.handle').forEach((h, i) => { h.style.left = P[i].x + 'px'; h.style.top = P[i].y + 'px'; });
+}
+function drawLoupe(i) {
+  const L = $('#loupe'), lx = L.getContext('2d'), p = E.corners[i], P = {x: E.ox + p.x * E.scale, y: E.oy + p.y * E.scale};
+  const zoomSrc = 60 / E.scale / 2.5; // half-width in image px
+  lx.clearRect(0, 0, 240, 240); lx.save(); lx.beginPath(); lx.arc(120, 120, 120, 0, Math.PI * 2); lx.clip();
+  lx.fillStyle = '#000'; lx.fillRect(0, 0, 240, 240);
+  lx.drawImage(E.img, p.x - zoomSrc, p.y - zoomSrc, zoomSrc * 2, zoomSrc * 2, 0, 0, 240, 240);
+  lx.strokeStyle = '#34d399'; lx.lineWidth = 3; lx.beginPath(); lx.moveTo(120, 90); lx.lineTo(120, 150); lx.moveTo(90, 120); lx.lineTo(150, 120); lx.stroke();
+  lx.restore();
+  const wrap = $('#editWrap');
+  let top = P.y - 160; if (top < 4) top = P.y + 40;
+  let left = Math.min(Math.max(4, P.x - 60), wrap.clientWidth - 124);
+  L.style.left = left + 'px'; L.style.top = top + 'px'; L.style.display = 'block';
+}
+document.querySelectorAll('.handle').forEach(h => {
+  h.addEventListener('pointerdown', e => { E.drag = +h.dataset.i; h.setPointerCapture(e.pointerId); drawLoupe(E.drag); e.preventDefault(); });
+  h.addEventListener('pointermove', e => {
+    if (E.drag !== +h.dataset.i) return;
+    const r = $('#editWrap').getBoundingClientRect();
+    const x = (e.clientX - r.left - E.ox) / E.scale, y = (e.clientY - r.top - E.oy) / E.scale;
+    E.corners[E.drag] = {x: Math.max(0, Math.min(E.img.width, x)), y: Math.max(0, Math.min(E.img.height, y))};
+    drawEditor(); drawLoupe(E.drag);
+  });
+  const end = () => { E.drag = -1; $('#loupe').style.display = 'none'; };
+  h.addEventListener('pointerup', end); h.addEventListener('pointercancel', end);
+});
+document.querySelectorAll('#editFilter button').forEach(b => b.onclick = () => { E.filter = b.dataset.f; setSeg(); });
+$('#editRotate').onclick = () => { E.rot = (E.rot + 1) % 4; setStatus(''); $('#editRotate').textContent = `Rotate ↻ (${E.rot * 90}°)`; };
+$('#editFull').onclick = () => { E.corners = fullQuad(E.img.width, E.img.height); drawEditor(); };
+$('#editAuto').onclick = async () => {
+  await cvReady;
+  const s = Math.min(1, 1000 / Math.max(E.img.width, E.img.height));
+  const sm = document.createElement('canvas'); sm.width = Math.round(E.img.width * s); sm.height = Math.round(E.img.height * s);
+  sm.getContext('2d').drawImage(E.img, 0, 0, sm.width, sm.height);
+  const q = detectQuad(sm, 0.995); freeCanvas(sm);
+  if (q) { E.corners = scaleQuad(q, 1 / s); drawEditor(); } else alert('No page edges found — drag the corners manually.');
+};
+function closeEditor() { if (E.img) freeCanvas(E.img); E.img = null; $('#editRotate').textContent = 'Rotate ↻'; show('pages'); }
+$('#editCancel').onclick = closeEditor;
+$('#editSave').onclick = async () => {
+  const p = E.page, btn = $('#editSave');
+  const changed = p.filter !== E.filter || (p.rot || 0) !== E.rot || JSON.stringify(p.corners) !== JSON.stringify(E.corners);
+  if (changed) {
+    btn.textContent = '…';
+    p.corners = E.corners; p.filter = E.filter; p.rot = E.rot;
+    await renderPage(p, E.img); await savePage(p); refreshThumb();
+    btn.textContent = 'Save';
+  }
+  closeEditor();
+};
+function movePage(d) {
+  const i = E.i, j = i + d; if (j < 0 || j >= S.pages.length) return;
+  [S.pages[i], S.pages[j]] = [S.pages[j], S.pages[i]]; renumber(); E.i = j; refreshThumb();
+  $('#editTitle').textContent = `Page ${j + 1} of ${S.pages.length}`;
+}
+$('#editLeft').onclick = () => movePage(-1);
+$('#editRight').onclick = () => movePage(1);
+$('#editDelete').onclick = async () => {
+  if (!confirm('Delete this page?')) return;
+  const [p] = S.pages.splice(E.i, 1); URL.revokeObjectURL(p.url); await deletePageDb(p.id); renumber(); refreshThumb(); closeEditor();
+};
+window.addEventListener('resize', () => { if ($('#edit').classList.contains('on')) layoutEditor(); });
+
+// ---------- export ----------
+const blobToDataURL = b => new Promise(r => { const f = new FileReader(); f.onload = () => r(f.result); f.readAsDataURL(b); });
+let pdfFile = null, pdfUrl = null;
+$('#exportBtn').onclick = async () => {
+  if (!S.pages.length) return;
+  if (!window.jspdf) { alert('PDF library failed to load — check your connection.'); return; }
+  const btn = $('#exportBtn'); btn.textContent = 'Building…'; btn.disabled = true;
+  try {
+    const {jsPDF} = window.jspdf; let doc = null;
+    for (const p of S.pages) {
+      const W = 595.28, H = W * p.h / p.w, o = W > H ? 'l' : 'p';
+      if (!doc) doc = new jsPDF({unit: 'pt', format: [W, H], orientation: o, compress: true}); else doc.addPage([W, H], o);
+      doc.addImage(await blobToDataURL(p.out), 'JPEG', 0, 0, W, H);
+    }
+    const name = (($('#docName').value || defaultName()).replace(/[\\/:*?"<>|]+/g, '-').trim() || 'Scan') + '.pdf';
+    const blob = doc.output('blob');
+    pdfFile = new File([blob], name, {type: 'application/pdf'});
+    if (pdfUrl) URL.revokeObjectURL(pdfUrl); pdfUrl = URL.createObjectURL(blob);
+    $('#dlLink').href = pdfUrl; $('#dlLink').download = name;
+    $('#sheetMsg').textContent = `${name} · ${S.pages.length} page${S.pages.length > 1 ? 's' : ''} · ${(blob.size / 1048576).toFixed(1)} MB`;
+    $('#shareBtn').style.display = navigator.canShare && navigator.canShare({files: [pdfFile]}) ? '' : 'none';
+    $('#sheet').classList.add('on');
+  } catch (e) { console.error(e); alert('Export failed: ' + e.message); }
+  btn.textContent = 'Export PDF'; btn.disabled = false;
+};
+$('#shareBtn').onclick = async () => {
+  try { await navigator.share({files: [pdfFile], title: pdfFile.name}); }
+  catch (e) { if (e.name !== 'AbortError') { console.warn(e); $('#dlLink').click(); } }
+};
+$('#sheetClose').onclick = () => $('#sheet').classList.remove('on');
+
+// ---------- wiring ----------
+function syncTop() {
+  $('#autoBtn').classList.toggle('on', S.auto); $('#autoBtn').textContent = S.auto ? 'Auto' : 'Manual';
+  $('#filterBtn').textContent = FNAME[S.filter];
+}
+$('#autoBtn').onclick = () => { S.auto = !S.auto; localStorage.qsAuto = S.auto ? '1' : '0'; syncTop(); setStatus(S.auto ? 'Auto-capture on: hold steady over a page' : 'Manual: tap the shutter', 1800); };
+$('#filterBtn').onclick = () => { S.filter = FILTERS[(FILTERS.indexOf(S.filter) + 1) % 3]; localStorage.qsFilter = S.filter; syncTop(); setStatus('New pages: ' + FNAME[S.filter], 1200); };
+$('#torchBtn').onclick = async () => { try { S.torch = !S.torch; await S.track.applyConstraints({advanced: [{torch: S.torch}]}); $('#torchBtn').classList.toggle('on', S.torch); } catch (e) { S.torch = false; } };
+$('#shutter').onclick = () => { if (S.stream && video.videoWidth) capture(); else $('#nativeCam').click(); };
+$('#thumbBtn').onclick = () => show('pages');
+$('#doneBtn').onclick = () => show('pages');
+$('#backToCam').onclick = () => show('cam');
+$('#nativeCamBtn').onclick = () => $('#nativeCam').click();
+$('#retryCamBtn').onclick = startCamera;
+$('#importBtn').onclick = $('#importBtn2').onclick = () => $('#importInput').click();
+$('#nativeCam').onchange = e => { addFiles([...e.target.files]); e.target.value = ''; };
+$('#importInput').onchange = e => { addFiles([...e.target.files]); e.target.value = ''; };
+$('#clearBtn').onclick = async () => {
+  if (!S.pages.length || !confirm(`Delete all ${S.pages.length} pages?`)) return;
+  S.pages.forEach(p => URL.revokeObjectURL(p.url)); S.pages = []; await clearDb(); $('#docName').value = defaultName(); refreshThumb(); renderGrid();
+};
+
+// test hook (used for desktop verification)
+window.QS = {detectQuad, renderPage, cvReady, S};
+
+$('#docName').value = defaultName();
+syncTop();
+loadPages();
+startCamera();
+requestAnimationFrame(loop);
+</script>
+</body>
+</html>
